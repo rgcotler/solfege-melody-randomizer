@@ -393,7 +393,8 @@ const STYLE_RHYTHM_SETS = [
 ];
 
 test('style options map to the expected motions', () => {
-  assert.deepEqual(MELODY_STYLES.map((s) => s.key), ['standard', 'samePairs', 'stepwise']);
+  assert.deepEqual(MELODY_STYLES.map((s) => s.key), ['standard', 'samePairs', 'stepwise', 'combined']);
+  assert.equal(styleMotion('combined'), 'stepwiseSamePairs');
   assert.equal(styleMotion('samePairs'), 'samePairs');
   assert.equal(styleMotion('stepwise'), 'stepwise');
   assert.equal(styleMotion('standard'), 'free');
@@ -502,4 +503,68 @@ test('style choice does not change the standard (free) melody rules', () => {
     const sounding = r.measures.flat().filter((t) => t.kind === 'note');
     assert.ok(sounding[0].solfege !== 're' && sounding.at(-1).solfege !== 're');
   }
+});
+
+// ---------- Option 3: stepwise + same-pitch eighth pairs (both rules at once) ----------
+test('combined: every pair matches AND every move between pitches is stepwise, in all lengths', () => {
+  let checked = 0;
+  for (const notes of STYLE_NOTE_SETS) {
+    for (const rhythms of STYLE_RHYTHM_SETS) {
+      for (const measures of MEASURE_OPTIONS) {
+        for (let seed = 1; seed <= 4; seed++) {
+          const rng = mulberry32(seed * 311 + measures);
+          const r = generateMelody({ notes, rhythms, measures, motion: 'stepwiseSamePairs' }, rng);
+          if (!r.ok) continue;
+          checked++;
+          const msg = `notes ${notes} rhythms ${rhythms} measures ${measures} seed ${seed}`;
+          assert.equal(beamedPairsMatch(r.measures), true, `pair mismatch: ${msg}`);
+          assert.equal(followsMotion(r.measures, 'stepwiseSamePairs'), true, `illegal move: ${msg}`);
+          const sounding = r.measures.flat().filter((t) => t.kind === 'note');
+          assert.ok(!sounding.some((t) => t.solfege === 'fa'), `Fa used: ${msg}`);
+          assert.ok(sounding[0].solfege !== 're' && sounding.at(-1).solfege !== 're', `Re at an end: ${msg}`);
+          assert.ok(sounding.every((t) => notes.includes(t.solfege)), `unselected note: ${msg}`);
+          assert.equal(melodyBeats(r.measures), measures * 4, `duration: ${msg}`);
+        }
+      }
+    }
+  }
+  assert.ok(checked > 50, `too few combined melodies generated: ${checked}`);
+});
+
+test('combined: a pair never has two different pitches, and skips between pitches never occur', () => {
+  const forbidden = [['do', 'mi'], ['re', 'sol'], ['mi', 'la'], ['do', 'sol'], ['do', 'la'], ['mi', 'do'], ['sol', 'do']];
+  let seen = 0;
+  for (let seed = 1; seed <= 80; seed++) {
+    const r = generateMelody({ notes: SOLFEGE, rhythms: ['quarter', 'eighth', 'half'], measures: 8, motion: 'stepwiseSamePairs' }, mulberry32(seed));
+    if (!r.ok) continue;
+    seen++;
+    const seq = [];
+    r.measures.forEach((m) => m.forEach((t, i) => {
+      if (t.kind !== 'note') return;
+      seq.push(t);
+    }));
+    for (let i = 1; i < seq.length; i++) {
+      const a = seq[i - 1].solfege, b = seq[i].solfege;
+      const pairedWithPrev = seq[i].rhythm === 'eighth' && seq[i - 1].rhythm === 'eighth' && seq[i].startUnit === seq[i - 1].startUnit + 1 && seq[i].startUnit % 2 === 1;
+      if (pairedWithPrev) { assert.equal(a, b, 'pair with two pitches'); continue; }
+      assert.ok(!forbidden.some(([x, y]) => x === a && y === b), `forbidden move ${a}-${b}`);
+    }
+  }
+  assert.ok(seen > 10, `too few melodies: ${seen}`);
+});
+
+test('combined: refuses with a clear message when the two rules cannot both be met', () => {
+  const r = generateMelody({ notes: ['do', 'la'], rhythms: ['eighth'], measures: 1, motion: 'stepwiseSamePairs' }, mulberry32(3));
+  assert.equal(r.ok, false);
+  assert.match(r.problems.join(' '), /both rules|stepwise/i);
+});
+
+test('combined: a melody that breaks the pair rule or a move is detected by followsMotion', () => {
+  const tok = (solfege, startUnit) => ({ kind: 'note', rhythm: 'eighth', startUnit, units: 1, solfege });
+  // Do-Do then Re-Re: legal (Do to Re is a step).
+  assert.equal(followsMotion([[tok('do', 0), tok('do', 1), tok('re', 2), tok('re', 3)]], 'stepwiseSamePairs'), true);
+  // Do-Re pair: not the same pitch.
+  assert.equal(followsMotion([[tok('do', 0), tok('re', 1), tok('re', 2), tok('re', 3)]], 'stepwiseSamePairs'), false);
+  // Do-Do then Mi-Mi: Do to Mi is a skip.
+  assert.equal(followsMotion([[tok('do', 0), tok('do', 1), tok('mi', 2), tok('mi', 3)]], 'stepwiseSamePairs'), false);
 });
