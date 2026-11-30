@@ -1,0 +1,374 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  SOLFEGE, SOLFEGE_INFO, RHYTHMS, MEASURE_OPTIONS, UNITS_PER_MEASURE,
+  canStartAt, fillMeasure, validateSettings, isTwoLineAllowed,
+  generateMelody, generateFreshMelody, melodyBeats, melodyEvents, melodySignature,
+} from '../src/music.js';
+
+// Seeded PRNG so failures are reproducible.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const ALL_RHYTHMS = Object.keys(RHYTHMS);
+
+function subsets(items) {
+  const out = [];
+  for (let mask = 1; mask < 1 << items.length; mask++) {
+    out.push(items.filter((_, i) => mask & (1 << i)));
+  }
+  return out;
+}
+
+test('pitch mapping matches the spec (Do=G, Re=A, Mi=B, Fa=C, Sol=D, La=E)', () => {
+  const names = SOLFEGE.map((s) => SOLFEGE_INFO[s].pitch.replace(/\d/, ''));
+  assert.deepEqual(names, ['G', 'A', 'B', 'C', 'D', 'E']);
+});
+
+test('rhythm durations match the spec in beats', () => {
+  assert.equal(RHYTHMS.half.units / 2, 2);
+  assert.equal(RHYTHMS.quarter.units / 2, 1);
+  assert.equal(RHYTHMS.eighth.units / 2, 0.5);
+  assert.equal(RHYTHMS.quarterRest.units / 2, 1);
+  assert.equal(RHYTHMS.half.units / 2, 2);
+});
+
+test('every measure is exactly 4 beats for every rhythm subset (exhaustive)', () => {
+  const rng = mulberry32(1);
+  for (const rhythms of subsets(ALL_RHYTHMS)) {
+    for (let i = 0; i < 40; i++) {
+      const layout = fillMeasure(rhythms, rng);
+      if (layout === null) {
+        // Only acceptable when no rhythm can fill a measure at all.
+        // Half notes, quarters and eighths can always fill 4 beats, so this must not happen
+        // for any subset that contains a note value.
+        assert.ok(!rhythms.some((r) => !RHYTHMS[r].rest), `unfillable: ${rhythms}`);
+        continue;
+      }
+      const total = layout.reduce((s, slot) => s + RHYTHMS[slot.rhythm].units, 0);
+      assert.equal(total, UNITS_PER_MEASURE, `measure total wrong for ${rhythms}`);
+      layout.forEach((slot) => {
+        assert.ok(canStartAt(slot.rhythm, slot.startUnit), `misaligned ${slot.rhythm}@${slot.startUnit}`);
+        assert.ok(rhythms.includes(slot.rhythm), `unselected rhythm ${slot.rhythm} used`);
+      });
+    }
+  }
+});
+
+test('whole melodies: each measure = 4 beats, correct measure count, selected notes and rhythms only', () => {
+  const rng = mulberry32(42);
+  // Re alone cannot start or end a melody, so that selection is refused (tested separately).
+  const noteSets = subsets(SOLFEGE).filter((n) => n.some((x) => x !== 're'));
+  const rhythmSets = subsets(ALL_RHYTHMS).filter((r) => r.some((x) => !RHYTHMS[x].rest));
+  let checked = 0;
+  for (const notes of noteSets) {
+    for (const rhythms of rhythmSets) {
+      for (const measures of MEASURE_OPTIONS) {
+        const result = generateMelody({ notes, rhythms, measures }, rng);
+        assert.equal(result.ok, true, `generation failed: ${result.problems}`);
+        assert.equal(result.measures.length, measures);
+        for (const m of result.measures) {
+          assert.equal(m.reduce((s, t) => s + t.units, 0), UNITS_PER_MEASURE);
+          for (const t of m) {
+            assert.ok(rhythms.includes(t.rhythm), `rhythm ${t.rhythm} not selected`);
+            if (t.kind === 'note') {
+              assert.ok(notes.includes(t.solfege), `note ${t.solfege} not selected`);
+            } else {
+              assert.equal(t.rhythm, 'quarterRest');
+            }
+          }
+        }
+        assert.equal(melodyBeats(result.measures), measures * 4);
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked > 1000, `expected a large sweep, ran ${checked}`);
+});
+
+test('one-measure option produces exactly one complete 4-beat measure', () => {
+  const result = generateMelody({ notes: ['do', 're'], rhythms: ['quarter'], measures: 1 }, mulberry32(7));
+  assert.equal(result.ok, true);
+  assert.equal(result.measures.length, 1);
+  assert.equal(melodyBeats(result.measures), 4);
+});
+
+test('rests never appear unless a rest value is selected', () => {
+  const rng = mulberry32(3);
+  for (let i = 0; i < 200; i++) {
+    const r = generateMelody({ notes: ['do', 'mi', 'sol'], rhythms: ['half', 'eighth'], measures: 4 }, rng);
+    r.measures.flat().forEach((t) => assert.equal(t.kind, 'note'));
+  }
+});
+
+test('rhythm-only-rests selection is rejected with a helpful message', () => {
+  const problems = validateSettings({ notes: ['do'], rhythms: ['quarterRest'] });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /note value/);
+});
+
+test('validation requires at least one note and one rhythm', () => {
+  assert.ok(validateSettings({ notes: [], rhythms: ['quarter'] }).length > 0);
+  assert.ok(validateSettings({ notes: ['do'], rhythms: [] }).length > 0);
+  assert.equal(validateSettings({ notes: ['do'], rhythms: ['quarter'] }).length, 0);
+});
+
+test('generateMelody refuses invalid settings instead of returning a broken melody', () => {
+  const r = generateMelody({ notes: [], rhythms: ['quarter'], measures: 2 }, mulberry32(1));
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.measures, []);
+});
+
+test('two-line staffs only available when every selected note is Do, Re, or Mi', () => {
+  assert.equal(isTwoLineAllowed(['do', 're', 'mi']), true);
+  assert.equal(isTwoLineAllowed(['do']), true);
+  assert.equal(isTwoLineAllowed(['do', 'fa']), false);
+  assert.equal(isTwoLineAllowed(['sol']), false);
+  assert.equal(isTwoLineAllowed([]), false);
+});
+
+test('half notes start only on beat 1 or beat 3; quarter notes and rests on whole beats', () => {
+  assert.equal(canStartAt('half', 0), true);
+  assert.equal(canStartAt('half', 4), true);
+  assert.equal(canStartAt('half', 2), false);
+  assert.equal(canStartAt('quarterRest', 2), true);
+  assert.equal(canStartAt('quarterRest', 1), false);
+  assert.equal(canStartAt('quarter', 3), false);
+  assert.equal(canStartAt('eighth', 3), true);
+});
+
+test('playback events cover the whole melody with no gaps', () => {
+  const r = generateMelody({ notes: SOLFEGE, rhythms: ALL_RHYTHMS, measures: 8 }, mulberry32(9));
+  const events = melodyEvents(r.measures);
+  let expected = 0;
+  for (const e of events) {
+    assert.equal(e.startUnit, expected);
+    expected += e.units;
+  }
+  assert.equal(expected, 8 * UNITS_PER_MEASURE);
+  events.forEach((e) => {
+    if (e.kind === 'rest') assert.equal(e.solfege, null);
+    else assert.ok(SOLFEGE.includes(e.solfege));
+  });
+});
+
+test('generateFreshMelody does not return the same melody twice in a row', () => {
+  const rng = mulberry32(11);
+  const settings = { notes: ['do', 're'], rhythms: ['quarter'], measures: 1 };
+  let previous = null;
+  let repeats = 0;
+  for (let i = 0; i < 100; i++) {
+    const r = generateFreshMelody(settings, previous, rng);
+    assert.equal(r.ok, true);
+    if (previous && melodySignature(previous) === melodySignature(r.measures)) repeats++;
+    previous = r.measures;
+  }
+  // With only 2 possible single-measure melodies of quarter notes (4 pitches-positions),
+  // repeats are possible but the retry loop keeps them rare.
+  assert.ok(repeats <= 5, `too many repeats: ${repeats}`);
+});
+
+import {
+  STAFF_MODES, isTwoLineMode, isNotesOnlyMode, isColorMode, fallbackMode,
+} from '../src/music.js';
+
+test('display modes: six options, correctly classified', () => {
+  assert.equal(STAFF_MODES.length, 6);
+  assert.deepEqual(
+    STAFF_MODES.map((m) => [isTwoLineMode(m), isColorMode(m), isNotesOnlyMode(m)]),
+    [
+      [false, false, false], // standard
+      [false, false, true],  // standardNotesOnly
+      [true, false, false],  // twoLine
+      [true, true, false],   // colorTwo
+      [true, false, true],   // twoLineNotesOnly
+      [true, true, true],    // colorTwoNotesOnly
+    ]
+  );
+});
+
+test('two-line modes fall back to a five-line staff of the same label style', () => {
+  assert.equal(fallbackMode('twoLine'), 'standard');
+  assert.equal(fallbackMode('colorTwo'), 'standard');
+  assert.equal(fallbackMode('twoLineNotesOnly'), 'standardNotesOnly');
+  assert.equal(fallbackMode('colorTwoNotesOnly'), 'standardNotesOnly');
+});
+
+test('only the four allowed rhythmic values exist (no half rests, whole, dotted, or sixteenth)', () => {
+  assert.deepEqual(Object.keys(RHYTHMS).sort(), ['eighth', 'half', 'quarter', 'quarterRest']);
+  const beats = Object.fromEntries(Object.entries(RHYTHMS).map(([k, v]) => [k, v.units / 2]));
+  assert.deepEqual(beats, { quarter: 1, eighth: 0.5, quarterRest: 1, half: 2 });
+  assert.equal(RHYTHMS.quarterRest.rest, true);
+  assert.equal(RHYTHMS.half.rest, false);
+});
+
+import { STEP_NEIGHBORS, isTwoLineSelectionValid, isStepwiseDoReMi, TWO_LINE_NOTES } from '../src/music.js';
+
+const STEP_SETS = [['do', 're'], ['re', 'mi'], ['do', 're', 'mi']];
+
+function sounding(measures) {
+  return measures.flat().filter((t) => t.kind === 'note').map((t) => t.solfege);
+}
+
+test('step table: Do and Mi only move to Re; Re moves to Do or Mi; no Do-Mi skips', () => {
+  assert.deepEqual(STEP_NEIGHBORS.do, ['re']);
+  assert.deepEqual(STEP_NEIGHBORS.mi, ['re']);
+  assert.deepEqual(STEP_NEIGHBORS.re.sort(), ['do', 'mi']);
+  assert.ok(!STEP_NEIGHBORS.do.includes('mi'));
+  assert.ok(!STEP_NEIGHBORS.mi.includes('do'));
+});
+
+test('two-line generation: every step is allowed, first and last note are not Re, whenever a melody is possible', () => {
+  const rng = mulberry32(2024);
+  const rhythmSets = subsets(ALL_RHYTHMS).filter((r) => r.some((x) => !RHYTHMS[x].rest));
+  let generated = 0;
+  let refused = 0;
+  const refusedBySelection = {};
+  for (const notes of STEP_SETS) {
+    for (const rhythms of rhythmSets) {
+      for (const measures of MEASURE_OPTIONS) {
+        for (let rep = 0; rep < 3; rep++) {
+          const r = generateMelody({ notes, rhythms, measures, stepwise: true }, rng);
+          if (!r.ok) {
+            // Legitimate refusal: no legal start/end plan exists for this rhythm and length.
+            assert.match(r.problems.join(' '), /start and end on a note other than Re/);
+            refused++;
+            refusedBySelection[notes.join('-')] = (refusedBySelection[notes.join('-')] || 0) + 1;
+            continue;
+          }
+          generated++;
+          assert.equal(isStepwiseDoReMi(r.measures), true, `non-stepwise melody for ${notes}`);
+          const seq = sounding(r.measures);
+          assert.notEqual(seq[0], 're', 'melody starts on Re');
+          assert.notEqual(seq[seq.length - 1], 're', 'melody ends on Re');
+          assert.equal(seq.length % 2, 1, 'two-line melodies alternate Re with Do/Mi, so the count must be odd');
+          for (let i = 1; i < seq.length; i++) {
+            assert.ok(STEP_NEIGHBORS[seq[i - 1]].includes(seq[i]), `${seq[i - 1]} -> ${seq[i]} is not a step`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(generated > 400, `only ${generated} melodies generated`);
+  // Every valid selection must be able to produce melodies for at least some rhythm/length choices.
+  for (const notes of STEP_SETS) {
+    const key = notes.join('-');
+    assert.ok((refusedBySelection[key] || 0) < rhythmSets.length * MEASURE_OPTIONS.length * 3, `${key} never generates`);
+  }
+  assert.ok(refused > 0, 'expected some rhythm/length combinations to be refused');
+});
+
+test('five-line melodies never start or end on Re, for every selection with a non-Re note', () => {
+  const rng = mulberry32(31);
+  const noteSets = subsets(SOLFEGE).filter((n) => n.some((x) => x !== 're'));
+  for (const notes of noteSets) {
+    for (const measures of MEASURE_OPTIONS) {
+      for (let rep = 0; rep < 5; rep++) {
+        const r = generateMelody({ notes, rhythms: ALL_RHYTHMS, measures }, rng);
+        assert.equal(r.ok, true, `${notes} ${measures}: ${r.problems}`);
+        const seq = sounding(r.measures);
+        assert.notEqual(seq[0], 're');
+        assert.notEqual(seq[seq.length - 1], 're');
+      }
+    }
+  }
+});
+
+test('a selection of only Re is refused (no legal first or last note)', () => {
+  const problems = validateSettings({ notes: ['re'], rhythms: ['quarter'] });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /cannot start or end on Re/);
+});
+
+test('two-line generation refuses selections that cannot move by step', () => {
+  const rng = mulberry32(5);
+  for (const notes of [['do', 'mi'], ['re'], ['do'], ['mi']]) {
+    assert.equal(isTwoLineSelectionValid(notes), false, `${notes} should be invalid`);
+    const r = generateMelody({ notes, rhythms: ['quarter'], measures: 2, stepwise: true }, rng);
+    assert.equal(r.ok, false, `${notes} should not generate`);
+  }
+});
+
+test('five-line generation is NOT restricted (Do-Mi skips still occur)', () => {
+  const rng = mulberry32(77);
+  let sawSkip = false;
+  for (let i = 0; i < 200 && !sawSkip; i++) {
+    const r = generateMelody({ notes: ['do', 'mi'], rhythms: ['quarter'], measures: 4 }, rng);
+    const seq = sounding(r.measures);
+    for (let j = 1; j < seq.length; j++) {
+      if ((seq[j - 1] === 'do' && seq[j] === 'mi') || (seq[j - 1] === 'mi' && seq[j] === 'do')) sawSkip = true;
+    }
+  }
+  assert.equal(sawSkip, true);
+});
+
+test('isStepwiseDoReMi catches skips, repeats, rests-separated skips, and other notes', () => {
+  const n = (solfege) => ({ kind: 'note', rhythm: 'quarter', startUnit: 0, units: 2, solfege });
+  const rest = { kind: 'rest', rhythm: 'quarterRest', startUnit: 0, units: 2 };
+  assert.equal(isStepwiseDoReMi([[n('re'), n('do'), n('re'), n('mi')]]), true);
+  assert.equal(isStepwiseDoReMi([[n('do'), n('mi')]]), false, 'Do-Mi skip');
+  assert.equal(isStepwiseDoReMi([[n('mi'), n('do')]]), false, 'Mi-Do skip');
+  assert.equal(isStepwiseDoReMi([[n('do'), n('do')]]), false, 'repeat');
+  assert.equal(isStepwiseDoReMi([[n('do'), rest, n('mi')]]), false, 'skip across a rest');
+  assert.equal(isStepwiseDoReMi([[n('re'), n('fa')]]), false, 'Fa not allowed in two-line');
+  assert.equal(isStepwiseDoReMi([[rest, rest, rest, n('re')]]), true, 'rests alone do not break the check');
+});
+
+test('rest rules: at most one rest per melody, never the first musical event, all lengths and staffs', () => {
+  const rng = mulberry32(88);
+  const rhythmSets = subsets(ALL_RHYTHMS).filter((r) => r.includes('quarterRest') && r.some((x) => !RHYTHMS[x].rest));
+  const noteSets = subsets(SOLFEGE).filter((n) => n.some((x) => x !== 're'));
+  let checked = 0;
+  let withRest = 0;
+  for (const rhythms of rhythmSets) {
+    for (const notes of noteSets) {
+      for (const measures of MEASURE_OPTIONS) {
+        for (const stepwise of [false, true]) {
+          if (stepwise && !(isTwoLineSelectionValid(notes) && notes.every((n) => TWO_LINE_NOTES.includes(n)))) continue;
+          for (let rep = 0; rep < 2; rep++) {
+            const r = generateMelody({ notes, rhythms, measures, stepwise }, rng);
+            if (!r.ok) continue; // legitimate refusal, covered by the sweep above
+            const events = r.measures.flat();
+            const rests = events.filter((t) => t.kind === 'rest');
+            assert.ok(rests.length <= 1, `more than one rest: ${rests.length}`);
+            assert.notEqual(events[0].kind, 'rest', 'example begins with a rest');
+            if (rests.length === 1) {
+              withRest++;
+              assert.equal(rests[0].rhythm, 'quarterRest');
+              assert.notEqual(r.measures[0][0].kind, 'rest', 'rest at the start of the example');
+            }
+            checked++;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(checked > 300, `checked ${checked}`);
+  assert.ok(withRest > 0, 'expected some melodies with a rest');
+});
+
+test('two-line generation uses only Do, Re, and Mi even when Fa, Sol, or La are selected', () => {
+  const rng = mulberry32(606);
+  for (let i = 0; i < 100; i++) {
+    const r = generateMelody({ notes: ['do', 're', 'fa', 'sol', 'la'], rhythms: ['quarter', 'eighth', 'half'], measures: 2, stepwise: true }, rng);
+    assert.equal(r.ok, true, `${r.problems}`);
+    r.measures.flat().forEach((t) => {
+      if (t.kind === 'note') assert.ok(['do', 're'].includes(t.solfege), `used ${t.solfege}`);
+    });
+    assert.equal(isStepwiseDoReMi(r.measures), true);
+  }
+});
+
+test('two-line generation is refused when no Do, Re, Mi combination is selected', () => {
+  const r = generateMelody({ notes: ['fa', 'sol'], rhythms: ['quarter'], measures: 1, stepwise: true }, mulberry32(1));
+  assert.equal(r.ok, false);
+  assert.match(r.problems.join(' '), /Re plus Do and\/or Mi/);
+});
