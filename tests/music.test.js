@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import {
   SOLFEGE, SOLFEGE_INFO, RHYTHMS, MEASURE_OPTIONS, UNITS_PER_MEASURE,
   canStartAt, fillMeasure, validateSettings, isTwoLineAllowed,
-  generateMelody, generateFreshMelody, melodyBeats, melodyEvents, melodySignature,
+  generateMelody, generateFreshMelody, melodyBeats, melodyEvents, melodySignature, adjacentSolfege,
 } from '../src/music.js';
+
+// True when two different selected notes sit next to each other on the scale.
+function hasAdjacentPair(notes) {
+  return notes.some((p) => notes.some((q) => adjacentSolfege(p, q)));
+}
 
 // Seeded PRNG so failures are reproducible.
 function mulberry32(seed) {
@@ -73,6 +78,12 @@ test('whole melodies: each measure = 4 beats, correct measure count, selected no
     for (const rhythms of rhythmSets) {
       for (const measures of MEASURE_OPTIONS) {
         const result = generateMelody({ notes, rhythms, measures }, rng);
+        if (rhythms.includes('eighth') && !hasAdjacentPair(notes)) {
+          // Eighth notes are beamed in pairs of adjacent notes; without one, the app refuses.
+          assert.equal(result.ok, false, `expected refusal for ${notes} with eighths`);
+          assert.match(result.problems.join(' '), /adjacent/);
+          continue;
+        }
         assert.equal(result.ok, true, `generation failed: ${result.problems}`);
         assert.equal(result.measures.length, measures);
         for (const m of result.measures) {
@@ -273,6 +284,7 @@ test('five-line melodies never start or end on Re, for every selection with a no
     for (const measures of MEASURE_OPTIONS) {
       for (let rep = 0; rep < 5; rep++) {
         const r = generateMelody({ notes, rhythms: ALL_RHYTHMS, measures }, rng);
+        if (!hasAdjacentPair(notes)) { assert.equal(r.ok, false); continue; }
         assert.equal(r.ok, true, `${notes} ${measures}: ${r.problems}`);
         const seq = sounding(r.measures);
         assert.notEqual(seq[0], 're');
@@ -567,4 +579,70 @@ test('combined: a melody that breaks the pair rule or a move is detected by foll
   assert.equal(followsMotion([[tok('do', 0), tok('re', 1), tok('re', 2), tok('re', 3)]], 'stepwiseSamePairs'), false);
   // Do-Do then Mi-Mi: Do to Mi is a skip.
   assert.equal(followsMotion([[tok('do', 0), tok('do', 1), tok('mi', 2), tok('mi', 3)]], 'stepwiseSamePairs'), false);
+});
+
+// ---------- Beamed eighth pairs never skip (every style) ----------
+// Collects each beamed eighth pair (units 2b and 2b+1 in one measure, both eighths) as [first, second].
+function beamedPairsOf(measures) {
+  const pairs = [];
+  for (const m of measures) {
+    m.forEach((t, i) => {
+      const next = m[i + 1];
+      if (t.kind === 'note' && t.rhythm === 'eighth' && t.startUnit % 2 === 0 &&
+          next && next.kind === 'note' && next.rhythm === 'eighth' && next.startUnit === t.startUnit + 1) {
+        pairs.push([t.solfege, next.solfege]);
+      }
+    });
+  }
+  return pairs;
+}
+
+const STYLE_CASES = [
+  { motion: 'free', same: false, table: null },
+  { motion: 'samePairs', same: true, table: null },
+  { motion: 'stepwise', same: false, table: MOTION_RULES.stepwise },
+  { motion: 'stepwiseSamePairs', same: true, table: MOTION_RULES.stepwise },
+];
+
+test('beamed eighth pairs: adjacent notes only (or the same note in same-pitch styles), in every style', () => {
+  let pairsSeen = 0;
+  for (const { motion, same, table } of STYLE_CASES) {
+    for (const notes of STYLE_NOTE_SETS) {
+      for (const measures of [1, 2, 4, 8]) {
+        for (let seed = 1; seed <= 6; seed++) {
+          const r = generateMelody({ notes, rhythms: ['eighth', 'quarter', 'half', 'quarterRest'], measures, motion }, mulberry32(seed * 7 + measures));
+          if (!r.ok) continue;
+          for (const [a, b] of beamedPairsOf(r.measures)) {
+            pairsSeen++;
+            const msg = `${motion} ${a}-${b} notes ${notes}`;
+            if (same) {
+              assert.equal(a, b, `pair must match: ${msg}`);
+            } else {
+              assert.notEqual(a, b, `pair repeats a note: ${msg}`);
+              assert.ok(adjacentSolfege(a, b), `non-adjacent pair: ${msg}`);
+              if (table) assert.ok(table[a].includes(b), `pair move not allowed by style: ${msg}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.ok(pairsSeen > 200, `too few beamed pairs checked: ${pairsSeen}`);
+});
+
+test('beamed eighth pairs: the skipped combinations never appear, even in the free style', () => {
+  const skips = [['do', 'mi'], ['re', 'sol'], ['mi', 'la'], ['mi', 'sol'], ['do', 'sol'], ['re', 'la'], ['do', 'la']];
+  for (let seed = 1; seed <= 150; seed++) {
+    const r = generateMelody({ notes: SOLFEGE, rhythms: ['eighth', 'quarter'], measures: 4, motion: 'free' }, mulberry32(seed));
+    assert.equal(r.ok, true);
+    for (const [a, b] of beamedPairsOf(r.measures)) {
+      assert.ok(!skips.some(([x, y]) => (x === a && y === b) || (x === b && y === a)), `skip ${a}-${b} beamed`);
+    }
+  }
+});
+
+test('a note set with no adjacent pair is refused when eighth notes are selected, with a clear message', () => {
+  const r = generateMelody({ notes: ['do', 'mi', 'la'], rhythms: ['eighth', 'quarter'], measures: 2, motion: 'free' }, mulberry32(4));
+  assert.equal(r.ok, false);
+  assert.match(r.problems.join(' '), /adjacent/);
 });
