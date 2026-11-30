@@ -372,3 +372,134 @@ test('two-line generation is refused when no Do, Re, Mi combination is selected'
   assert.equal(r.ok, false);
   assert.match(r.problems.join(' '), /Re plus Do and\/or Mi/);
 });
+
+// ---------- Melody styles: same-pitch beamed eighth pairs and stepwise (no skips) ----------
+import { followsMotion, beamedPairsMatch, MELODY_STYLES, styleMotion, MOTION_RULES } from '../src/music.js';
+
+const STYLE_NOTE_SETS = [
+  SOLFEGE,
+  ['do', 're', 'mi', 'sol', 'la'],
+  ['do', 're', 'mi'],
+  ['do', 're', 'sol'],
+  ['do', 'mi', 'sol', 'la'],
+  ['re', 'sol', 'la'],
+  ['do', 're', 'fa', 'la'],
+];
+const STYLE_RHYTHM_SETS = [
+  ['quarter', 'eighth', 'quarterRest', 'half'],
+  ['eighth', 'quarter'],
+  ['eighth', 'quarterRest'],
+  ['quarter', 'half', 'quarterRest'],
+];
+
+test('style options map to the expected motions', () => {
+  assert.deepEqual(MELODY_STYLES.map((s) => s.key), ['standard', 'samePairs', 'stepwise']);
+  assert.equal(styleMotion('samePairs'), 'samePairs');
+  assert.equal(styleMotion('stepwise'), 'stepwise');
+  assert.equal(styleMotion('standard'), 'free');
+});
+
+test('same-pitch pairs: every beamed eighth pair shares a pitch, across all lengths and rhythms', () => {
+  let checked = 0;
+  for (const notes of STYLE_NOTE_SETS) {
+    for (const rhythms of STYLE_RHYTHM_SETS) {
+      for (const measures of MEASURE_OPTIONS) {
+        for (let seed = 1; seed <= 4; seed++) {
+          const rng = mulberry32(seed * 131 + measures);
+          const r = generateMelody({ notes, rhythms, measures, motion: 'samePairs' }, rng);
+          if (!r.ok) continue; // refusals are allowed only with a clear message (tested below)
+          checked++;
+          const msg = `notes ${notes} rhythms ${rhythms} measures ${measures} seed ${seed}`;
+          assert.equal(beamedPairsMatch(r.measures), true, `beamed pair mismatch: ${msg}`);
+          const sounding = r.measures.flat().filter((t) => t.kind === 'note');
+          assert.ok(sounding[0].solfege !== 're' && sounding.at(-1).solfege !== 're', `Re at an end: ${msg}`);
+          assert.ok(sounding.every((t) => notes.includes(t.solfege)), `unselected note: ${msg}`);
+          assert.equal(melodyBeats(r.measures), measures * 4, `duration: ${msg}`);
+        }
+      }
+    }
+  }
+  assert.ok(checked > 300, `too few melodies generated: ${checked}`);
+});
+
+test('same-pitch pairs: a melody with eighths really contains pairs that match', () => {
+  const r = generateMelody({ notes: SOLFEGE, rhythms: ['eighth'], measures: 4, motion: 'samePairs' }, mulberry32(5));
+  assert.equal(r.ok, true);
+  let pairs = 0;
+  r.measures.forEach((m) => m.forEach((t, i) => {
+    if (t.kind === 'note' && t.rhythm === 'eighth' && t.startUnit % 2 === 0 && m[i + 1]?.startUnit === t.startUnit + 1) {
+      pairs++;
+      assert.equal(m[i + 1].solfege, t.solfege);
+    }
+  }));
+  assert.equal(pairs, 16, 'four measures of all-eighth music has 16 beamed pairs');
+});
+
+test('stepwise (Option 2): only the listed moves appear, never Fa, and no skips', () => {
+  let checked = 0;
+  for (const notes of STYLE_NOTE_SETS) {
+    for (const rhythms of STYLE_RHYTHM_SETS) {
+      for (const measures of MEASURE_OPTIONS) {
+        for (let seed = 1; seed <= 4; seed++) {
+          const rng = mulberry32(seed * 977 + measures);
+          const r = generateMelody({ notes, rhythms, measures, motion: 'stepwise' }, rng);
+          if (!r.ok) continue;
+          checked++;
+          const msg = `notes ${notes} rhythms ${rhythms} measures ${measures} seed ${seed}`;
+          assert.equal(followsMotion(r.measures, 'stepwise'), true, `illegal move: ${msg}`);
+          const sounding = r.measures.flat().filter((t) => t.kind === 'note');
+          assert.ok(!sounding.some((t) => t.solfege === 'fa'), `Fa used: ${msg}`);
+          assert.ok(sounding[0].solfege !== 're' && sounding.at(-1).solfege !== 're', `Re at an end: ${msg}`);
+          assert.ok(sounding.every((t) => notes.includes(t.solfege)), `unselected note: ${msg}`);
+          assert.equal(melodyBeats(r.measures), measures * 4, `duration: ${msg}`);
+        }
+      }
+    }
+  }
+  assert.ok(checked > 200, `too few stepwise melodies generated: ${checked}`);
+});
+
+test('stepwise: the forbidden skips never occur (Do-Mi, Re-Sol, Mi-La, and repeats)', () => {
+  const forbidden = [['do', 'mi'], ['re', 'sol'], ['mi', 'la'], ['do', 'sol'], ['do', 'la'], ['re', 're'], ['mi', 'mi']];
+  for (let seed = 1; seed <= 60; seed++) {
+    const r = generateMelody({ notes: SOLFEGE, rhythms: ['quarter', 'eighth', 'half'], measures: 8, motion: 'stepwise' }, mulberry32(seed));
+    if (!r.ok) continue;
+    const seq = r.measures.flat().filter((t) => t.kind === 'note').map((t) => t.solfege);
+    for (let i = 1; i < seq.length; i++) {
+      assert.ok(!forbidden.some(([a, b]) => a === seq[i - 1] && b === seq[i]), `forbidden move ${seq[i - 1]}-${seq[i]}`);
+    }
+  }
+});
+
+test('stepwise: the rule table is exactly the list from the specification', () => {
+  assert.deepEqual(MOTION_RULES.stepwise, {
+    do: ['re'], re: ['do', 'mi'], mi: ['re', 'sol'], sol: ['mi', 'la'], la: ['sol'],
+  });
+});
+
+test('stepwise on two-line notes matches the existing two-line rule', () => {
+  for (let seed = 1; seed <= 30; seed++) {
+    const r = generateMelody({ notes: ['do', 're', 'mi'], rhythms: ['quarter', 'eighth', 'half'], measures: 4, motion: 'stepwise' }, mulberry32(seed));
+    if (!r.ok) continue;
+    assert.equal(isStepwiseDoReMi(r.measures), true);
+  }
+});
+
+test('refusals explain the problem instead of returning a broken melody', () => {
+  const onlyFa = generateMelody({ notes: ['fa'], rhythms: ['quarter'], measures: 2, motion: 'stepwise' }, mulberry32(1));
+  assert.equal(onlyFa.ok, false);
+  assert.ok(onlyFa.problems.length > 0);
+  // Do and La cannot connect without Re/Sol, so no legal stepwise melody exists.
+  const noPath = generateMelody({ notes: ['do', 'la'], rhythms: ['quarter'], measures: 1, motion: 'stepwise' }, mulberry32(2));
+  assert.equal(noPath.ok, false);
+  assert.match(noPath.problems.join(' '), /stepwise/i);
+});
+
+test('style choice does not change the standard (free) melody rules', () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const r = generateMelody({ notes: SOLFEGE, rhythms: ALL_RHYTHMS, measures: 4, motion: 'free' }, mulberry32(seed));
+    assert.equal(r.ok, true);
+    const sounding = r.measures.flat().filter((t) => t.kind === 'note');
+    assert.ok(sounding[0].solfege !== 're' && sounding.at(-1).solfege !== 're');
+  }
+});
