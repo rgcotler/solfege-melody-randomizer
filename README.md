@@ -78,6 +78,12 @@ GENERATE. Switching staff displays never changes the current melody.
 
 All styles keep the rhythm, rest, first-and-last-note, and measure-length rules.
 
+## Stem directions
+
+Stems follow the solfege name in every mode: Do, Re, and Mi point up; Sol and La point down. Fa is not covered by
+the rule, so it points down with Sol and La. An eighth-note beam joins only notes whose stems point the same way;
+an eighth whose neighbor has the opposite stem gets its own flag.
+
 ## Test the melody logic
 
     npm test
