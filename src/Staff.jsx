@@ -215,23 +215,26 @@ export default function Staff({ measures, mode, showSolfege, activeIndex }) {
           const group = tokens.slice(i, j + 1);
           const groupPos = group.map((n) => posOf(n.solfege, mode));
           const sameStems = group.every((n) => stemUpFor(n.solfege) === stemUpFor(group[0].solfege));
-          if (group.length >= 2 && sameStems) {
-            const stemUp = stemUpFor(group[0].solfege);
+          // Exception: a beamed Mi-Sol pair (Mi first, then Sol) is beamed with both stems down.
+          const miSolPair = group.length === 2 && group[0].solfege === 'mi' && group[1].solfege === 'sol';
+          if (group.length >= 2 && (sameStems || miSolPair)) {
+            const ups = group.map((n) => (miSolPair ? false : stemUpFor(n.solfege)));
             const xs = group.map((n) => xOf(n));
             const tips = group.map((n, k) => {
               const y = yOf(yb, groupPos[k]);
-              return stemUp ? y - g.stemLen : y + g.stemLen;
+              return ups[k] ? y - g.stemLen : y + g.stemLen;
             });
             group.forEach((n, k) => {
               const gIdx = measureGlobalStart + i + k;
               const color = colored ? COLORS[n.solfege] : null;
-              els.push(...renderNote(n, gIdx, xs[k], stemUp, tips[k], color));
+              els.push(...renderNote(n, gIdx, xs[k], ups[k], tips[k], color));
             });
             const beamColor = colored ? COLORS[group[0].solfege].stroke : ink;
-            const sx1 = xs[0] + (stemUp ? g.headRx - 1 : -g.headRx + 1);
-            const sx2 = xs[xs.length - 1] + (stemUp ? g.headRx - 1 : -g.headRx + 1);
+            const last = xs.length - 1;
+            const sx1 = xs[0] + (ups[0] ? g.headRx - 1 : -g.headRx + 1);
+            const sx2 = xs[last] + (ups[last] ? g.headRx - 1 : -g.headRx + 1);
             els.push(
-              <line key={`beam${measureGlobalStart + i}`} x1={sx1} x2={sx2} y1={tips[0]} y2={tips[tips.length - 1]}
+              <line key={`beam${measureGlobalStart + i}`} x1={sx1} x2={sx2} y1={tips[0]} y2={tips[last]}
                 stroke={beamColor} strokeWidth={6} />
             );
           } else {
