@@ -59,13 +59,32 @@ Build the production site and check it locally:
     npm run build      # writes the site to dist/
     npm run preview    # serves dist/ at a local address so you can check the production build
 
+## Melody styles
+
+Settings → **4. Melody Style** chooses how notes may follow one another. Changing the style applies the next time you press
+GENERATE. Switching staff displays never changes the current melody.
+
+- **Standard melody:** any selected notes, in any order (repeats allowed).
+- **Same-pitch beamed eighth notes:** each pair of eighth notes that share a beat (beamed together) has the same pitch.
+  Other notes follow the standard rules. Five-line staffs only, because two-line melodies cannot repeat a note.
+- **Stepwise + Same-Pitch Eighth Notes:** both rules at once. Every beamed eighth pair shares one pitch, and every move
+  between pitches follows the stepwise list below. The stepwise rule applies between pitches; the two notes of a pair are
+  identical, so no move happens inside a pair. Five-line staffs only. Some rhythm mixes cannot satisfy both rules (for example,
+  Do-Re-Mi with only quarter and eighth notes); the app explains this and suggests a change.
+- **Stepwise Melody (No Skips):** only these moves are allowed: Do to Re; Re to Do or Mi; Mi to Re or Sol;
+  Sol to Mi or La; La to Sol. Fa is never used in this style because it has no allowed moves. The rule is enforced
+  while the pitches are planned, so Do to Mi, Re to Sol, and Mi to La never occur. On the two-line staffs, this style
+  uses the same Do-Re-Mi rule as before.
+
+All styles keep the rhythm, rest, first-and-last-note, and measure-length rules.
+
 ## Test the melody logic
 
     npm test
 
 The tests check that every measure is exactly four beats, only selected notes and rhythms appear,
-quarter rests appear only when selected, the one-measure option works, and the two-line staffs
-are limited to Do, Re, and Mi.
+quarter rests appear only when selected, the one-measure option works, the two-line staffs
+are limited to Do, Re, and Mi, and both melody styles follow their rules in every length.
 
 ## Project layout
 
