@@ -1,0 +1,325 @@
+// Core music logic for the Solfege Melody Randomizer.
+// Pure functions only (no React, no DOM) so they can be tested in Node.
+//
+// Timing model: every duration is counted in "units" where 1 unit = 1/2 beat.
+// A 4/4 measure therefore has 8 units. This keeps all arithmetic in integers.
+//   half note  = 4 units = 2 beats
+//   quarter    = 2 units = 1 beat
+//   eighth     = 1 unit  = 1/2 beat
+//   quarter rest = 2 units = 1 beat (silence)
+
+export const SOLFEGE = ['do', 're', 'mi', 'fa', 'sol', 'la'];
+
+export const SOLFEGE_LABEL = {
+  do: 'Do',
+  re: 'Re',
+  mi: 'Mi',
+  fa: 'Fa',
+  sol: 'Sol',
+  la: 'La',
+};
+
+// Key of G major, movable-Do. Do = G4 on the treble clef.
+// Diatonic position counts staff steps from the bottom line (E4 = 0):
+// E4=0, F4=1, G4=2, A4=3, B4=4, C5=5, D5=6, E5=7.
+export const SOLFEGE_INFO = {
+  do: { pitch: 'G4', freq: 392.0, staffStep: 2, scaleIndex: 0 },
+  re: { pitch: 'A4', freq: 440.0, staffStep: 3, scaleIndex: 1 },
+  mi: { pitch: 'B4', freq: 493.88, staffStep: 4, scaleIndex: 2 },
+  fa: { pitch: 'C5', freq: 523.25, staffStep: 5, scaleIndex: 3 },
+  sol: { pitch: 'D5', freq: 587.33, staffStep: 6, scaleIndex: 4 },
+  la: { pitch: 'E5', freq: 659.25, staffStep: 7, scaleIndex: 5 },
+};
+
+// The two-line solfege staffs only support these notes.
+export const TWO_LINE_NOTES = ['do', 're', 'mi'];
+
+// The only rhythmic values allowed anywhere in the app, in the order they appear in settings.
+export const RHYTHMS = {
+  quarter: { label: 'Quarter note', units: 2, rest: false },
+  eighth: { label: 'Eighth note', units: 1, rest: false },
+  quarterRest: { label: 'Quarter rest', units: 2, rest: true },
+  half: { label: 'Half note', units: 4, rest: false },
+};
+
+export const UNITS_PER_MEASURE = 8; // 4 beats * 2 units per beat
+export const UNITS_PER_BEAT = 2;
+export const MEASURE_OPTIONS = [1, 2, 4, 8, 12, 16];
+// Display modes. The staff type and the solfege-label choice are separate concepts:
+//   standard*          five-line treble staff (all solfege notes allowed)
+//   twoLine*, colorTwo* two-line solfege staff (Do, Re, Mi only)
+//   *NotesOnly         same staff with every written solfege label removed
+export const STAFF_MODES = [
+  'standard', 'standardNotesOnly',
+  'twoLine', 'colorTwo', 'twoLineNotesOnly', 'colorTwoNotesOnly',
+];
+export const isTwoLineMode = (mode) => !mode.startsWith('standard');
+export const isNotesOnlyMode = (mode) => mode.endsWith('NotesOnly');
+export const isColorMode = (mode) => mode.startsWith('colorTwo');
+// Where a two-line mode falls back to when the melody contains Fa, Sol, or La.
+export const fallbackMode = (mode) => (isNotesOnlyMode(mode) ? 'standardNotesOnly' : 'standard');
+export const BPM_MIN = 60;
+export const BPM_MAX = 160;
+export const BPM_DEFAULT = 100;
+
+// Default rng is Math.random; tests pass a seeded function.
+function shuffle(items, rng) {
+  const a = items.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// A rhythm may only start where a notated beat would allow it:
+//   half notes start on beat 1 or beat 3 (units 0 or 4),
+//   quarter notes and quarter rests start on a whole beat (even units),
+//   eighth notes may start on either half of a beat.
+// This keeps the notation readable for beginners and matches
+// standard engraving practice for 4/4.
+export function canStartAt(rhythmKey, startUnit) {
+  const { units } = RHYTHMS[rhythmKey];
+  return startUnit % units === 0 && startUnit + units <= UNITS_PER_MEASURE;
+}
+
+// Fill one measure with the allowed rhythms so it totals exactly 8 units.
+// Depth-first search with shuffled choices: random results, but it never
+// leaves a measure incomplete. Returns null if the rhythms cannot fill it.
+export function fillMeasure(allowedRhythms, rng = Math.random) {
+  function search(pos) {
+    if (pos === UNITS_PER_MEASURE) return [];
+    const candidates = shuffle(
+      allowedRhythms.filter((r) => canStartAt(r, pos)),
+      rng
+    );
+    for (const r of candidates) {
+      const rest = search(pos + RHYTHMS[r].units);
+      if (rest) return [{ rhythm: r, startUnit: pos }, ...rest];
+    }
+    return null;
+  }
+  return search(0);
+}
+
+// Returns a list of human-readable problems. Empty list means settings are valid.
+export function validateSettings({ notes, rhythms }) {
+  const problems = [];
+  if (notes.length === 0) {
+    problems.push('Choose at least one solfege note (Do, Re, Mi, Fa, Sol, or La).');
+  }
+  if (notes.length > 0 && notes.every((n) => n === 're')) {
+    problems.push('Melodies cannot start or end on Re, so select at least one other note (Do, Mi, Fa, Sol, or La).');
+  }
+  if (rhythms.length === 0) {
+    problems.push('Choose at least one rhythm value.');
+  } else if (!rhythms.some((r) => !RHYTHMS[r].rest)) {
+    problems.push(
+      'Choose at least one note value (half, quarter, or eighth). Rests alone make a melody with no sound.'
+    );
+  }
+  return problems;
+}
+
+export function isTwoLineAllowed(notes) {
+  return notes.length > 0 && notes.every((n) => TWO_LINE_NOTES.includes(n));
+}
+
+// Two-line staffs move by step only. Do and Mi each move only to Re; Re moves to Do or Mi.
+// Do and Mi never move to each other (that would be a skip), and no note repeats.
+export const STEP_NEIGHBORS = { do: ['re'], re: ['do', 'mi'], mi: ['re'] };
+
+// Two-line melodies need Re (every step goes through Re) plus Do and/or Mi.
+export function isTwoLineSelectionValid(notes) {
+  return notes.includes('re') && (notes.includes('do') || notes.includes('mi'));
+}
+
+// True when every sounding note is Do, Re, or Mi and every step between consecutive
+// sounding notes is allowed. Rests are skipped, so Do, rest, Mi is still a skip.
+export function isStepwiseDoReMi(measures) {
+  let prev = null;
+  for (const m of measures) {
+    for (const t of m) {
+      if (t.kind !== 'note') continue;
+      if (!TWO_LINE_NOTES.includes(t.solfege)) return false;
+      if (prev !== null && !STEP_NEIGHBORS[prev].includes(t.solfege)) return false;
+      prev = t.solfege;
+    }
+  }
+  return true;
+}
+
+// Pitch planning. A melody's sounding notes are chosen as one sequence, so the rules
+// (first and last note not Re, step motion for two-line staffs) are enforced when the
+// notes are created, not just when they are drawn.
+function pitchNeighbors(p, notes, stepwise) {
+  const base = stepwise ? STEP_NEIGHBORS[p] : notes;
+  return base.filter((q) => notes.includes(q));
+}
+
+// feas[k] = pitches p from which exactly k more sounding notes can follow, with the last one not Re.
+function buildFeasibility(notes, stepwise, total) {
+  const feas = [new Set(notes.filter((p) => p !== 're'))];
+  for (let k = 1; k < total; k++) {
+    const prevSet = feas[k - 1];
+    feas.push(new Set(notes.filter((p) => pitchNeighbors(p, notes, stepwise).some((q) => prevSet.has(q)))));
+  }
+  return feas;
+}
+
+// Returns an array of `total` solfege names, or null if no legal sequence exists.
+function planPitches(total, notes, stepwise, rng) {
+  const feas = buildFeasibility(notes, stepwise, total);
+  let candidates = notes.filter((p) => p !== 're' && feas[total - 1].has(p));
+  const seq = [];
+  for (let i = 0; i < total; i++) {
+    if (candidates.length === 0) return null;
+    const pick = candidates[Math.floor(rng() * candidates.length)];
+    seq.push(pick);
+    if (i < total - 1) {
+      const remaining = total - 2 - i;
+      candidates = pitchNeighbors(pick, notes, stepwise).filter((q) => feas[remaining].has(q));
+    }
+  }
+  return seq;
+}
+
+// Builds a melody. Each measure is a list of tokens:
+//   { kind: 'note', rhythm, startUnit, units, solfege }
+//   { kind: 'rest', rhythm, startUnit, units }
+// Rules enforced here: first and last sounding note are never Re; stepwise: two-line movement.
+// stepwise: apply the two-line movement rule (used for both two-line staffs).
+export function generateMelody({ notes: selected, rhythms, measures, stepwise = false }, rng = Math.random) {
+  // Two-line melodies use only Do, Re, and Mi, whatever else the teacher has selected.
+  const notes = stepwise ? selected.filter((n) => TWO_LINE_NOTES.includes(n)) : selected;
+  const problems = validateSettings({ notes, rhythms });
+  if (stepwise && !isTwoLineSelectionValid(notes)) {
+    problems.push('Two-line melodies use Do, Re, and Mi. Select Re plus Do and/or Mi.');
+  }
+  if (problems.length) {
+    return { ok: false, problems, measures: [] };
+  }
+  if (!MEASURE_OPTIONS.includes(measures)) {
+    return { ok: false, problems: [`Unsupported measure count: ${measures}`], measures: [] };
+  }
+
+  // Step 1: choose rhythms for every measure, then plan pitches for the sounding notes.
+  // Rest rules, enforced here (not just in drawing):
+  //   - at most ONE rest in the whole melody,
+  //   - that rest is never the first musical event (no rest at measure 1, beat 1).
+  // The rest, if any, is placed in one randomly chosen measure; other measures use notes only.
+  // Retry until a legal pitch plan exists (two-line staffs need an odd number of sounding notes).
+  const noRestRhythms = rhythms.filter((r) => !RHYTHMS[r].rest);
+  const restAllowed = rhythms.some((r) => RHYTHMS[r].rest);
+  const countRests = (layout) => layout.filter((s) => RHYTHMS[s.rhythm].rest).length;
+  let layouts = null;
+  let plan = null;
+  for (let attempt = 0; attempt < 500 && !plan; attempt++) {
+    const restMeasure = restAllowed && rng() < 0.5 ? Math.floor(rng() * measures) : -1;
+    const lays = [];
+    for (let m = 0; m < measures; m++) {
+      let layout = null;
+      if (m === restMeasure) {
+        for (let t = 0; t < 60 && !layout; t++) {
+          const cand = fillMeasure(rhythms, rng);
+          if (!cand || countRests(cand) > 1) continue;
+          if (m === 0 && cand.some((s) => RHYTHMS[s.rhythm].rest && s.startUnit === 0)) continue;
+          layout = cand;
+        }
+      }
+      if (!layout) {
+        layout = fillMeasure(noRestRhythms, rng);
+      }
+      if (!layout) {
+        return {
+          ok: false,
+          problems: ['These rhythm values cannot fill a complete measure. Select additional rhythmic values.'],
+          measures: [],
+        };
+      }
+      lays.push(layout);
+    }
+    const sounding = lays.flat().filter((s) => !RHYTHMS[s.rhythm].rest).length;
+    if (sounding === 0) continue;
+    const seq = planPitches(sounding, notes, stepwise, rng);
+    if (seq) {
+      layouts = lays;
+      plan = seq;
+    }
+  }
+  if (!plan) {
+    return {
+      ok: false,
+      problems: [
+        'With these rhythms and melody length, no melody can start and end on a note other than Re' +
+          (stepwise ? ' while moving by step. Try adding eighth notes or quarter rests, or change the length.' : '. Try a different rhythm mix or length.'),
+      ],
+      measures: [],
+    };
+  }
+
+  // Step 2: write the planned pitches into the layout.
+  let k = 0;
+  const built = layouts.map((layout) =>
+    layout.map((slot) => {
+      const units = RHYTHMS[slot.rhythm].units;
+      if (RHYTHMS[slot.rhythm].rest) {
+        return { kind: 'rest', rhythm: slot.rhythm, startUnit: slot.startUnit, units };
+      }
+      const solfege = plan[k++];
+      return { kind: 'note', rhythm: slot.rhythm, startUnit: slot.startUnit, units, solfege };
+    })
+  );
+  return { ok: true, problems: [], measures: built };
+}
+
+// Stable text form of a melody, used to avoid repeating the same melody.
+export function melodySignature(measures) {
+  return measures
+    .map((m) =>
+      m.map((t) => (t.kind === 'rest' ? `r${t.rhythm}` : `${t.solfege}:${t.rhythm}`)).join(',')
+    )
+    .join('|');
+}
+
+// Generate, retrying a few times to avoid an identical repeat of the last melody.
+export function generateFreshMelody(settings, previousMelody, rng = Math.random) {
+  const previousSig = previousMelody ? melodySignature(previousMelody) : null;
+  let result = null;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    result = generateMelody(settings, rng);
+    if (!result.ok) return result;
+    if (melodySignature(result.measures) !== previousSig) break;
+  }
+  return result;
+}
+
+// Total duration of a melody in beats. Used by tests and playback checks.
+export function melodyBeats(measures) {
+  return measures.reduce(
+    (sum, m) => sum + m.reduce((s, t) => s + t.units, 0) / UNITS_PER_BEAT,
+    0
+  );
+}
+
+// Flattens a melody into timed events for playback.
+// Rests are included with no pitch so playback can skip them but keep timing.
+export function melodyEvents(measures) {
+  const events = [];
+  let unitOffset = 0;
+  measures.forEach((m, mi) => {
+    m.forEach((t, ti) => {
+      events.push({
+        kind: t.kind,
+        solfege: t.solfege ?? null,
+        rhythm: t.rhythm,
+        startUnit: unitOffset,
+        units: t.units,
+        measureIndex: mi,
+        tokenIndex: ti,
+      });
+      unitOffset += t.units;
+    });
+  });
+  return events;
+}
