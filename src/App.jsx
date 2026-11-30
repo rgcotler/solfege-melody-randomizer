@@ -46,7 +46,7 @@ export default function App() {
   const effectiveMode = isTwoLineMode(mode) && !selectionTwoLineOK ? fallbackMode(mode) : mode;
   const modeFallback = effectiveMode !== mode;
   // Same-pitch eighth pairs need repeated notes, which two-line melodies never allow.
-  const pairsOnTwoLine = isTwoLineMode(effectiveMode) && style === 'samePairs';
+  const pairsOnTwoLine = isTwoLineMode(effectiveMode) && (style === 'samePairs' || style === 'combined');
   const melodyFitsTwoLine = melody ? isStepwiseDoReMi(melody) : true;
   const needsTwoLineMelody = isTwoLineMode(effectiveMode) && melody !== null && !melodyFitsTwoLine;
   const melodyHasOtherNotes = melody
@@ -145,7 +145,7 @@ export default function App() {
   const toggleSolfege = () => setShowSolfege((v) => !v);
 
   const notice = message || (pairsOnTwoLine
-    ? 'Same-pitch beamed eighth notes need a five-line staff, because two-line melodies cannot repeat a note. Switch to a five-line staff, or choose another melody style.'
+    ? 'Same-pitch eighth-note styles need a five-line staff, because two-line melodies cannot repeat a note. Switch to a five-line staff, or choose another melody style.'
     : modeFallback
       ? `The ${MODE_NAMES[mode].toLowerCase()} needs Re plus Do and/or Mi selected. Showing the five-line staff instead.`
       : '');

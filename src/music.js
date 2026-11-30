@@ -163,15 +163,23 @@ export const MOTION_RULES = {
 // Options shown in Settings ("Melody Style"). Each option maps to one motion.
 export const MELODY_STYLES = [
   { key: 'standard', label: 'Standard melody', motion: 'free' },
-  { key: 'samePairs', label: 'Same-pitch beamed eighth notes', motion: 'samePairs' },
-  { key: 'stepwise', label: 'Stepwise melody (no skips)', motion: 'stepwise' },
+  { key: 'samePairs', label: 'Same-Pitch Beamed Eighth Notes', motion: 'samePairs' },
+  { key: 'stepwise', label: 'Stepwise Melody (No Skips)', motion: 'stepwise' },
+  { key: 'combined', label: 'Stepwise + Same-Pitch Eighth Notes', motion: 'stepwiseSamePairs' },
 ];
 export const styleMotion = (key) => MELODY_STYLES.find((s) => s.key === key)?.motion ?? 'free';
 
 // Notes a note may move to next, restricted to the selected notes.
 function allowedNext(p, notes, motion) {
-  const rule = motion === 'twoLine' || motion === 'stepwise' ? MOTION_RULES[motion][p] ?? [] : notes;
+  const rule = motionTable(motion) ? motionTable(motion)[p] ?? [] : notes;
   return rule.filter((q) => notes.includes(q));
+}
+
+// The note-to-note move table for a motion, or null when every move is allowed.
+function motionTable(motion) {
+  if (motion === 'twoLine') return MOTION_RULES.twoLine;
+  if (motion === 'stepwise' || motion === 'stepwiseSamePairs') return MOTION_RULES.stepwise;
+  return null;
 }
 
 // feas[k] = pitches p from which exactly k more planned notes can follow, with the last one not Re.
@@ -207,6 +215,7 @@ function planSequence(total, notes, motion, rng) {
 // one pitch. Eighths can only start on units 2b or 2b+1, and quarter rests take whole beats, so
 // every beamed pair is exactly such a couple. Other notes form groups of one.
 function soundingGroups(layouts, motion) {
+  const pairStyle = motion === 'samePairs' || motion === 'stepwiseSamePairs';
   const sounding = [];
   layouts.forEach((layout, mi) =>
     layout.forEach((slot) => {
@@ -218,7 +227,7 @@ function soundingGroups(layouts, motion) {
     const a = sounding[i];
     const b = sounding[i + 1];
     const pairable =
-      motion === 'samePairs' &&
+      pairStyle &&
       a.rhythm === 'eighth' && a.startUnit % UNITS_PER_BEAT === 0 &&
       b && b.rhythm === 'eighth' && b.mi === a.mi && b.startUnit === a.startUnit + 1;
     if (pairable) {
@@ -245,13 +254,13 @@ export function generateMelody({ notes: selected, rhythms, measures, motion = 'f
   if (stepwise) motion = 'twoLine';
   let notes = selected;
   if (motion === 'twoLine') notes = selected.filter((n) => TWO_LINE_NOTES.includes(n));
-  if (motion === 'stepwise') notes = selected.filter((n) => n !== 'fa');
+  if (motion === 'stepwise' || motion === 'stepwiseSamePairs') notes = selected.filter((n) => n !== 'fa');
 
   const problems = validateSettings({ notes, rhythms });
   if (motion === 'twoLine' && !isTwoLineSelectionValid(notes)) {
     problems.push('Two-line melodies use Do, Re, and Mi. Select Re plus Do and/or Mi.');
   }
-  if (motion === 'stepwise' && notes.length === 0 && problems.length === 0) {
+  if ((motion === 'stepwise' || motion === 'stepwiseSamePairs') && notes.length === 0 && problems.length === 0) {
     problems.push('Stepwise melodies use Do, Re, Mi, Sol, and La. Select at least one of them.');
   }
   if (problems.length) {
@@ -271,7 +280,7 @@ export function generateMelody({ notes: selected, rhythms, measures, motion = 'f
   const restAllowed = rhythms.some((r) => RHYTHMS[r].rest);
   const countRests = (layout) => layout.filter((s) => RHYTHMS[s.rhythm].rest).length;
   // Same-pitch pairs are planned as one unit; the other motions plan each note separately.
-  const planMotion = motion === 'samePairs' ? 'free' : motion;
+  const planMotion = { samePairs: 'free', stepwiseSamePairs: 'stepwise' }[motion] ?? motion;
   let layouts = null;
   let plan = null;
   for (let attempt = 0; attempt < 500 && !plan; attempt++) {
@@ -312,6 +321,7 @@ export function generateMelody({ notes: selected, rhythms, measures, motion = 'f
     const why = {
       free: '. Try a different rhythm mix or length.',
       samePairs: ' when each pair of beamed eighth notes shares one pitch. Try adding quarter notes or changing the length.',
+      stepwiseSamePairs: ' with both rules at once. Add half notes or quarter rests, add Sol or La, or change the length.',
       stepwise: ' while following the stepwise moves (Do to Re, Re to Do or Mi, Mi to Re or Sol, Sol to Mi or La, La to Sol). Try different notes, rhythms, or length.',
       twoLine: ' while moving by step (Do-Re-Mi only). Try adding eighth notes or quarter rests, or change the length.',
     }[motion];
@@ -338,17 +348,32 @@ export function generateMelody({ notes: selected, rhythms, measures, motion = 'f
 }
 
 // Checks a finished melody against a motion rule. Rests are skipped, as in generation.
-// 'stepwise' checks Option 2 moves; 'twoLine' checks the two-line rule.
+// In the same-pitch styles, the two notes of a beamed eighth pair must match, and the
+// stepwise rule applies only between pairs (no movement happens inside a pair).
 export function followsMotion(measures, motion) {
-  const allowed = MOTION_RULES[motion];
-  let prev = null;
-  for (const m of measures) {
-    for (const t of m) {
-      if (t.kind !== 'note') continue;
-      if (allowed && !(t.solfege in allowed)) return false;
-      if (prev !== null && allowed && !allowed[prev].includes(t.solfege)) return false;
-      prev = t.solfege;
-    }
+  const pairsOK = motion === 'samePairs' || motion === 'stepwiseSamePairs';
+  if (pairsOK && !beamedPairsMatch(measures)) return false;
+  const table = motion === 'twoLine' ? MOTION_RULES.twoLine
+    : motion === 'stepwise' || motion === 'stepwiseSamePairs' ? MOTION_RULES.stepwise
+    : null;
+  if (!table) return true;
+
+  // Sounding notes in time order, marking the second note of each beamed eighth pair.
+  const notes = [];
+  measures.forEach((m, mi) =>
+    m.forEach((t) => {
+      if (t.kind !== 'note') return;
+      const prev = notes[notes.length - 1];
+      const second = pairsOK && t.rhythm === 'eighth' && t.startUnit % UNITS_PER_BEAT === 1 &&
+        prev && prev.mi === mi && prev.rhythm === 'eighth' && prev.startUnit === t.startUnit - 1;
+      notes.push({ solfege: t.solfege, rhythm: t.rhythm, startUnit: t.startUnit, mi, second });
+    })
+  );
+  for (let i = 0; i < notes.length; i++) {
+    const cur = notes[i];
+    if (!(cur.solfege in table)) return false;
+    if (i === 0 || cur.second) continue; // the second note of a pair matches the first (checked above)
+    if (!table[notes[i - 1].solfege].includes(cur.solfege)) return false;
   }
   return true;
 }
