@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  SOLFEGE, SOLFEGE_LABEL, RHYTHMS, MEASURE_OPTIONS, BPM_MIN, BPM_MAX,
+  SOLFEGE, SOLFEGE_LABEL, RHYTHMS, MEASURE_OPTIONS, BPM_MIN, BPM_MAX, MELODY_STYLES,
 } from './music.js';
 
 const RHYTHM_KEYS = Object.keys(RHYTHMS);
@@ -38,6 +38,7 @@ export default function Settings({
   rhythms, onToggleRhythm,
   measures, onSetMeasures,
   mode, onSetMode, twoLineOK,
+  style, onSetStyle,
   bpm, onSetBpm,
   problems,
 }) {
@@ -102,7 +103,25 @@ export default function Settings({
       </section>
 
       <section className="group">
-        <h3>4. Staff Display</h3>
+        <h3>4. Melody Style</h3>
+        <div className="mode-list">
+          {MELODY_STYLES.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              className={`mode-btn ${style === opt.key ? 'active' : ''}`}
+              onClick={() => onSetStyle(opt.key)}
+              aria-pressed={style === opt.key}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <p className="style-note">Applies the next time you press GENERATE. Changing the style or staff never changes the current melody.</p>
+      </section>
+
+      <section className="group">
+        <h3>5. Staff Display</h3>
         {MODE_GROUPS.map((group) => (
           <div className="mode-group" key={group.heading}>
             <p className="mode-heading">{group.heading}</p>
@@ -130,7 +149,7 @@ export default function Settings({
       </section>
 
       <section className="group">
-        <h3>5. Tempo</h3>
+        <h3>6. Tempo</h3>
         <div className="tempo-row">
           <input
             type="range"

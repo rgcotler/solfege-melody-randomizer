@@ -149,27 +149,45 @@ export function isStepwiseDoReMi(measures) {
   return true;
 }
 
-// Pitch planning. A melody's sounding notes are chosen as one sequence, so the rules
-// (first and last note not Re, step motion for two-line staffs) are enforced when the
-// notes are created, not just when they are drawn.
-function pitchNeighbors(p, notes, stepwise) {
-  const base = stepwise ? STEP_NEIGHBORS[p] : notes;
-  return base.filter((q) => notes.includes(q));
+// Melody motion rules. A motion decides which note may follow which, and it is enforced
+// inside the pitch planner (not just in drawing):
+//   'free'      standard melodies: any selected note may follow any other (repeats allowed).
+//   'samePairs' same as 'free', except each pair of beamed eighth notes shares one pitch.
+//   'stepwise'  Option 2: only these moves, nothing else. Fa has no moves, so Fa is never used.
+//   'twoLine'   two-line staffs: Do, Re, and Mi only, moving by step (STEP_NEIGHBORS above).
+export const MOTION_RULES = {
+  stepwise: { do: ['re'], re: ['do', 'mi'], mi: ['re', 'sol'], sol: ['mi', 'la'], la: ['sol'] },
+  twoLine: STEP_NEIGHBORS,
+};
+
+// Options shown in Settings ("Melody Style"). Each option maps to one motion.
+export const MELODY_STYLES = [
+  { key: 'standard', label: 'Standard melody', motion: 'free' },
+  { key: 'samePairs', label: 'Same-pitch beamed eighth notes', motion: 'samePairs' },
+  { key: 'stepwise', label: 'Stepwise melody (no skips)', motion: 'stepwise' },
+];
+export const styleMotion = (key) => MELODY_STYLES.find((s) => s.key === key)?.motion ?? 'free';
+
+// Notes a note may move to next, restricted to the selected notes.
+function allowedNext(p, notes, motion) {
+  const rule = motion === 'twoLine' || motion === 'stepwise' ? MOTION_RULES[motion][p] ?? [] : notes;
+  return rule.filter((q) => notes.includes(q));
 }
 
-// feas[k] = pitches p from which exactly k more sounding notes can follow, with the last one not Re.
-function buildFeasibility(notes, stepwise, total) {
+// feas[k] = pitches p from which exactly k more planned notes can follow, with the last one not Re.
+function buildFeasibility(notes, motion, total) {
   const feas = [new Set(notes.filter((p) => p !== 're'))];
   for (let k = 1; k < total; k++) {
     const prevSet = feas[k - 1];
-    feas.push(new Set(notes.filter((p) => pitchNeighbors(p, notes, stepwise).some((q) => prevSet.has(q)))));
+    feas.push(new Set(notes.filter((p) => allowedNext(p, notes, motion).some((q) => prevSet.has(q)))));
   }
   return feas;
 }
 
 // Returns an array of `total` solfege names, or null if no legal sequence exists.
-function planPitches(total, notes, stepwise, rng) {
-  const feas = buildFeasibility(notes, stepwise, total);
+// The first and last planned note are never Re.
+function planSequence(total, notes, motion, rng) {
+  const feas = buildFeasibility(notes, motion, total);
   let candidates = notes.filter((p) => p !== 're' && feas[total - 1].has(p));
   const seq = [];
   for (let i = 0; i < total; i++) {
@@ -178,23 +196,63 @@ function planPitches(total, notes, stepwise, rng) {
     seq.push(pick);
     if (i < total - 1) {
       const remaining = total - 2 - i;
-      candidates = pitchNeighbors(pick, notes, stepwise).filter((q) => feas[remaining].has(q));
+      candidates = allowedNext(pick, notes, motion).filter((q) => feas[remaining].has(q));
     }
   }
   return seq;
 }
 
+// Groups the sounding notes (in time order) into planning units.
+// For 'samePairs', two eighth notes in the same beat (units 2b and 2b+1) form one group and share
+// one pitch. Eighths can only start on units 2b or 2b+1, and quarter rests take whole beats, so
+// every beamed pair is exactly such a couple. Other notes form groups of one.
+function soundingGroups(layouts, motion) {
+  const sounding = [];
+  layouts.forEach((layout, mi) =>
+    layout.forEach((slot) => {
+      if (!RHYTHMS[slot.rhythm].rest) sounding.push({ ...slot, mi });
+    })
+  );
+  const groups = [];
+  for (let i = 0; i < sounding.length; ) {
+    const a = sounding[i];
+    const b = sounding[i + 1];
+    const pairable =
+      motion === 'samePairs' &&
+      a.rhythm === 'eighth' && a.startUnit % UNITS_PER_BEAT === 0 &&
+      b && b.rhythm === 'eighth' && b.mi === a.mi && b.startUnit === a.startUnit + 1;
+    if (pairable) {
+      groups.push([i, i + 1]);
+      i += 2;
+    } else {
+      groups.push([i]);
+      i += 1;
+    }
+  }
+  return { count: sounding.length, groups };
+}
+
 // Builds a melody. Each measure is a list of tokens:
 //   { kind: 'note', rhythm, startUnit, units, solfege }
 //   { kind: 'rest', rhythm, startUnit, units }
-// Rules enforced here: first and last sounding note are never Re; stepwise: two-line movement.
-// stepwise: apply the two-line movement rule (used for both two-line staffs).
-export function generateMelody({ notes: selected, rhythms, measures, stepwise = false }, rng = Math.random) {
-  // Two-line melodies use only Do, Re, and Mi, whatever else the teacher has selected.
-  const notes = stepwise ? selected.filter((n) => TWO_LINE_NOTES.includes(n)) : selected;
+// Rules enforced here: first and last sounding note are never Re, the motion rule (see above),
+// and the rest rules (at most one quarter rest, never the first musical event).
+//
+// Options:
+//   motion: 'free' (default) | 'samePairs' | 'stepwise' | 'twoLine'
+//   stepwise: true is kept as an alias for motion 'twoLine' (two-line staffs).
+export function generateMelody({ notes: selected, rhythms, measures, motion = 'free', stepwise = false }, rng = Math.random) {
+  if (stepwise) motion = 'twoLine';
+  let notes = selected;
+  if (motion === 'twoLine') notes = selected.filter((n) => TWO_LINE_NOTES.includes(n));
+  if (motion === 'stepwise') notes = selected.filter((n) => n !== 'fa');
+
   const problems = validateSettings({ notes, rhythms });
-  if (stepwise && !isTwoLineSelectionValid(notes)) {
+  if (motion === 'twoLine' && !isTwoLineSelectionValid(notes)) {
     problems.push('Two-line melodies use Do, Re, and Mi. Select Re plus Do and/or Mi.');
+  }
+  if (motion === 'stepwise' && notes.length === 0 && problems.length === 0) {
+    problems.push('Stepwise melodies use Do, Re, Mi, Sol, and La. Select at least one of them.');
   }
   if (problems.length) {
     return { ok: false, problems, measures: [] };
@@ -208,10 +266,12 @@ export function generateMelody({ notes: selected, rhythms, measures, stepwise = 
   //   - at most ONE rest in the whole melody,
   //   - that rest is never the first musical event (no rest at measure 1, beat 1).
   // The rest, if any, is placed in one randomly chosen measure; other measures use notes only.
-  // Retry until a legal pitch plan exists (two-line staffs need an odd number of sounding notes).
+  // Retry until a legal pitch plan exists (stepwise staffs need an odd number of sounding notes).
   const noRestRhythms = rhythms.filter((r) => !RHYTHMS[r].rest);
   const restAllowed = rhythms.some((r) => RHYTHMS[r].rest);
   const countRests = (layout) => layout.filter((s) => RHYTHMS[s.rhythm].rest).length;
+  // Same-pitch pairs are planned as one unit; the other motions plan each note separately.
+  const planMotion = motion === 'samePairs' ? 'free' : motion;
   let layouts = null;
   let plan = null;
   for (let attempt = 0; attempt < 500 && !plan; attempt++) {
@@ -239,21 +299,25 @@ export function generateMelody({ notes: selected, rhythms, measures, stepwise = 
       }
       lays.push(layout);
     }
-    const sounding = lays.flat().filter((s) => !RHYTHMS[s.rhythm].rest).length;
+    const { count: sounding, groups } = soundingGroups(lays, motion);
     if (sounding === 0) continue;
-    const seq = planPitches(sounding, notes, stepwise, rng);
+    const seq = planSequence(groups.length, notes, planMotion, rng);
     if (seq) {
       layouts = lays;
-      plan = seq;
+      plan = new Array(sounding);
+      groups.forEach((g, gi) => g.forEach((i) => { plan[i] = seq[gi]; }));
     }
   }
   if (!plan) {
+    const why = {
+      free: '. Try a different rhythm mix or length.',
+      samePairs: ' when each pair of beamed eighth notes shares one pitch. Try adding quarter notes or changing the length.',
+      stepwise: ' while following the stepwise moves (Do to Re, Re to Do or Mi, Mi to Re or Sol, Sol to Mi or La, La to Sol). Try different notes, rhythms, or length.',
+      twoLine: ' while moving by step (Do-Re-Mi only). Try adding eighth notes or quarter rests, or change the length.',
+    }[motion];
     return {
       ok: false,
-      problems: [
-        'With these rhythms and melody length, no melody can start and end on a note other than Re' +
-          (stepwise ? ' while moving by step. Try adding eighth notes or quarter rests, or change the length.' : '. Try a different rhythm mix or length.'),
-      ],
+      problems: ['No melody can start and end on a note other than Re' + why],
       measures: [],
     };
   }
@@ -271,6 +335,34 @@ export function generateMelody({ notes: selected, rhythms, measures, stepwise = 
     })
   );
   return { ok: true, problems: [], measures: built };
+}
+
+// Checks a finished melody against a motion rule. Rests are skipped, as in generation.
+// 'stepwise' checks Option 2 moves; 'twoLine' checks the two-line rule.
+export function followsMotion(measures, motion) {
+  const allowed = MOTION_RULES[motion];
+  let prev = null;
+  for (const m of measures) {
+    for (const t of m) {
+      if (t.kind !== 'note') continue;
+      if (allowed && !(t.solfege in allowed)) return false;
+      if (prev !== null && allowed && !allowed[prev].includes(t.solfege)) return false;
+      prev = t.solfege;
+    }
+  }
+  return true;
+}
+
+// True when every pair of beamed eighth notes (units 2b and 2b+1 in one measure) shares a pitch.
+export function beamedPairsMatch(measures) {
+  return measures.every((m) =>
+    m.every((t, i) => {
+      if (t.kind !== 'note' || t.rhythm !== 'eighth' || t.startUnit % UNITS_PER_BEAT !== 0) return true;
+      const next = m[i + 1];
+      if (!next || next.kind !== 'note' || next.rhythm !== 'eighth' || next.startUnit !== t.startUnit + 1) return true;
+      return next.solfege === t.solfege;
+    })
+  );
 }
 
 // Stable text form of a melody, used to avoid repeating the same melody.

@@ -3,7 +3,7 @@ import Settings from './Settings.jsx';
 import Staff from './Staff.jsx';
 import {
   SOLFEGE, RHYTHMS, BPM_DEFAULT,
-  validateSettings, generateFreshMelody, melodyEvents,
+  validateSettings, generateFreshMelody, melodyEvents, styleMotion,
   isTwoLineSelectionValid, isStepwiseDoReMi, TWO_LINE_NOTES,
   isTwoLineMode, isNotesOnlyMode, fallbackMode,
 } from './music.js';
@@ -25,6 +25,7 @@ export default function App() {
   const [rhythms, setRhythms] = useState(['quarter', 'eighth', 'quarterRest', 'half']);
   const [measures, setMeasures] = useState(2);
   const [mode, setMode] = useState('standard');
+  const [style, setStyle] = useState('standard'); // melody style: standard, samePairs, or stepwise
   const [bpm, setBpm] = useState(BPM_DEFAULT);
   const [showSolfege, setShowSolfege] = useState(true);
 
@@ -44,6 +45,8 @@ export default function App() {
   const selectionTwoLineOK = isTwoLineSelectionValid(notes);
   const effectiveMode = isTwoLineMode(mode) && !selectionTwoLineOK ? fallbackMode(mode) : mode;
   const modeFallback = effectiveMode !== mode;
+  // Same-pitch eighth pairs need repeated notes, which two-line melodies never allow.
+  const pairsOnTwoLine = isTwoLineMode(effectiveMode) && style === 'samePairs';
   const melodyFitsTwoLine = melody ? isStepwiseDoReMi(melody) : true;
   const needsTwoLineMelody = isTwoLineMode(effectiveMode) && melody !== null && !melodyFitsTwoLine;
   const melodyHasOtherNotes = melody
@@ -97,8 +100,9 @@ export default function App() {
   const handleGenerate = () => {
     stopPlayback();
     // Two-line displays get a melody that uses only Do, Re, and Mi and moves by step.
-    const stepwise = isTwoLineMode(mode) && selectionTwoLineOK;
-    const result = generateFreshMelody({ notes, rhythms, measures, stepwise }, melody);
+    // Two-line staffs always use the two-line rule. Otherwise the chosen melody style decides.
+    const motion = isTwoLineMode(effectiveMode) ? 'twoLine' : styleMotion(style);
+    const result = generateFreshMelody({ notes, rhythms, measures, motion }, melody);
     if (!result.ok) {
       setMessage(result.problems.join(' '));
       return;
@@ -137,12 +141,14 @@ export default function App() {
       return RHYTHM_KEYS.filter((k) => set.has(k));
     });
 
-  const generateDisabled = problems.length > 0;
+  const generateDisabled = problems.length > 0 || pairsOnTwoLine;
   const toggleSolfege = () => setShowSolfege((v) => !v);
 
-  const notice = message || (modeFallback
-    ? `The ${MODE_NAMES[mode].toLowerCase()} needs Re plus Do and/or Mi selected. Showing the five-line staff instead.`
-    : '');
+  const notice = message || (pairsOnTwoLine
+    ? 'Same-pitch beamed eighth notes need a five-line staff, because two-line melodies cannot repeat a note. Switch to a five-line staff, or choose another melody style.'
+    : modeFallback
+      ? `The ${MODE_NAMES[mode].toLowerCase()} needs Re plus Do and/or Mi selected. Showing the five-line staff instead.`
+      : '');
 
   return (
     <div className="app">
@@ -162,6 +168,8 @@ export default function App() {
           onSetMeasures={setMeasures}
           mode={mode}
           onSetMode={setMode_}
+          style={style}
+          onSetStyle={setStyle}
           twoLineOK={selectionTwoLineOK}
           bpm={bpm}
           onSetBpm={setBpm}
@@ -176,10 +184,10 @@ export default function App() {
                 <p className="fit-title">
                   {melodyHasOtherNotes
                     ? 'The current melody uses Fa, Sol, or La, which the two-line staff cannot show.'
-                    : 'The current melody has leaps, which the two-line staff cannot show (every step goes through Re).'}
+                    : 'The current melody has leaps or repeated notes, which the two-line staff cannot show (every step goes through Re).'}
                 </p>
                 <p>Your melody is kept. Switch to a five-line staff to see it, or make a new one for the two-line staff.</p>
-                <button type="button" className="btn btn-newtwo" onClick={handleGenerate}>
+                <button type="button" className="btn btn-newtwo" onClick={handleGenerate} disabled={pairsOnTwoLine}>
                   GENERATE NEW DO-RE-MI MELODY
                 </button>
               </div>
