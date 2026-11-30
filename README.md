@@ -81,7 +81,9 @@ All styles keep the rhythm, rest, first-and-last-note, and measure-length rules.
 ## Stem directions
 
 Stems follow the solfege name in every mode: Do, Re, and Mi point up; Sol and La point down. Fa is not covered by
-the rule, so it points down with Sol and La. An eighth-note beam joins only notes whose stems point the same way;
+the rule, so it points down with Sol and La.
+One exception: when Mi is the first note of a beamed eighth pair with Sol after it (Mi-Sol), both stems point down
+and the pair is beamed together. Sol-Mi pairs do not get this exception. An eighth-note beam joins only notes whose stems point the same way;
 an eighth whose neighbor has the opposite stem gets its own flag.
 
 ## Test the melody logic
