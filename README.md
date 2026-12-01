@@ -82,7 +82,7 @@ All styles keep the rhythm, rest, first-and-last-note, and measure-length rules.
 
 In every melody style, two eighth notes that share a beat (a beamed pair) never skip. A pair must be two different
 adjacent notes: Do-Re, Re-Mi, Mi-Fa, Fa-Sol, or Sol-La, in either direction. The same-pitch styles use pairs of the same
-note instead. Do-Mi, Re-Sol, Mi-Sol, Mi-La, and similar pairs never appear. If the selected notes contain no adjacent pair,
+note instead. One exception: Sol followed by Mi (Sol-Mi) may be beamed, with both stems pointing down. Mi-Sol, Do-Mi, Re-Sol, Mi-La, and similar pairs never appear. If the selected notes contain no adjacent pair,
 eighth notes cannot be used, and the app says so.
 
 ## Stem directions
@@ -90,7 +90,8 @@ eighth notes cannot be used, and the app says so.
 Stems follow the solfege name in every mode: Do, Re, and Mi point up; Sol and La point down. Fa is not covered by
 the rule, so it points down with Sol and La.
 Two adjacent notes with opposite stems, such as Mi and Fa, are drawn as separate flagged eighths, because one beam cannot
-have two stem directions. An eighth-note beam joins only notes whose stems point the same way;
+have two stem directions.
+The Sol-Mi beam is the one exception to the stem rule: Mi points down only in that beam. An eighth-note beam joins only notes whose stems point the same way;
 an eighth whose neighbor has the opposite stem gets its own flag.
 
 ## Test the melody logic
