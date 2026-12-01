@@ -48,8 +48,9 @@ export default function Staff({ measures, mode, showSolfege, activeIndex }) {
   const colored = isColorMode(mode);
   // Notes Only hides every written solfege label, whatever the solfege toggle says.
   const labelsOn = showSolfege && !isNotesOnlyMode(mode);
-  // Every note stem points up, in every display mode (requested for this educational website).
-  const STEM_UP = true;
+  // Stem direction follows the solfege name, in every display mode. Do, Re, and Mi always point up.
+  // Sol and La always point down. Fa is not covered by the rule; it points down, so Fa, Sol, and La share one direction.
+  const stemUpFor = (solfege) => ['do', 're', 'mi'].includes(solfege);
   const staffH = (g.lines - 1) * g.s;
   const perRow = measures.length === 1 ? 1 : PER_ROW;
   const rowCount = Math.ceil(measures.length / perRow);
@@ -164,6 +165,21 @@ export default function Staff({ measures, mode, showSolfege, activeIndex }) {
         return out;
       };
 
+      // An eighth note with its own flag. The flag hangs from the end of the stem on the right.
+      const drawFlaggedEighth = (t, gi) => {
+        const stemUp = stemUpFor(t.solfege);
+        const y = yOf(yb, posOf(t.solfege, mode));
+        const tip = stemUp ? y - g.stemLen : y + g.stemLen;
+        const color = colored ? COLORS[t.solfege] : null;
+        return renderNote(t, gi, xOf(t), stemUp, tip, color, (sx, tipY, up) => {
+          const d = up
+            ? `M ${sx} ${tipY} Q ${sx + 16} ${tipY + 10} ${sx + 6} ${tipY + 26}`
+            : `M ${sx} ${tipY} Q ${sx + 16} ${tipY - 10} ${sx + 6} ${tipY - 26}`;
+          const flagColor = colored ? COLORS[t.solfege].stroke : ink;
+          return [<path key={`flag${gi}`} d={d} fill="none" stroke={flagColor} strokeWidth={3} />];
+        });
+      };
+
       let i = 0;
       while (i < tokens.length) {
         const t = tokens[i];
@@ -198,41 +214,32 @@ export default function Staff({ measures, mode, showSolfege, activeIndex }) {
             && Math.floor(tokens[j + 1].startUnit / 2) === beat) j++;
           const group = tokens.slice(i, j + 1);
           const groupPos = group.map((n) => posOf(n.solfege, mode));
-          if (group.length >= 2) {
-            const stemUp = STEM_UP;
+          const sameStems = group.every((n) => stemUpFor(n.solfege) === stemUpFor(group[0].solfege));
+          // Exception: a beamed Sol-Mi pair (Sol first, then Mi) is beamed with both stems down.
+          const solMiPair = group.length === 2 && group[0].solfege === 'sol' && group[1].solfege === 'mi';
+          if (group.length >= 2 && (sameStems || solMiPair)) {
+            const ups = group.map((n) => (solMiPair ? false : stemUpFor(n.solfege)));
             const xs = group.map((n) => xOf(n));
             const tips = group.map((n, k) => {
               const y = yOf(yb, groupPos[k]);
-              return stemUp ? y - g.stemLen : y + g.stemLen;
+              return ups[k] ? y - g.stemLen : y + g.stemLen;
             });
             group.forEach((n, k) => {
               const gIdx = measureGlobalStart + i + k;
               const color = colored ? COLORS[n.solfege] : null;
-              els.push(...renderNote(n, gIdx, xs[k], stemUp, tips[k], color));
+              els.push(...renderNote(n, gIdx, xs[k], ups[k], tips[k], color));
             });
             const beamColor = colored ? COLORS[group[0].solfege].stroke : ink;
-            const sx1 = xs[0] + (stemUp ? g.headRx - 1 : -g.headRx + 1);
-            const sx2 = xs[xs.length - 1] + (stemUp ? g.headRx - 1 : -g.headRx + 1);
+            const last = xs.length - 1;
+            const sx1 = xs[0] + (ups[0] ? g.headRx - 1 : -g.headRx + 1);
+            const sx2 = xs[last] + (ups[last] ? g.headRx - 1 : -g.headRx + 1);
             els.push(
-              <line key={`beam${measureGlobalStart + i}`} x1={sx1} x2={sx2} y1={tips[0]} y2={tips[tips.length - 1]}
+              <line key={`beam${measureGlobalStart + i}`} x1={sx1} x2={sx2} y1={tips[0]} y2={tips[last]}
                 stroke={beamColor} strokeWidth={6} />
             );
           } else {
-            const p = groupPos[0];
-            const stemUp = STEM_UP;
-            const y = yOf(yb, p);
-            const tip = stemUp ? y - g.stemLen : y + g.stemLen;
-            const color = colored ? COLORS[t.solfege] : null;
-            els.push(
-              ...renderNote(t, gi, xOf(t), stemUp, tip, color, (sx, tipY, up) => {
-                // Flag: a curve from the end of the stem, on the right side.
-                const d = up
-                  ? `M ${sx} ${tipY} Q ${sx + 16} ${tipY + 10} ${sx + 6} ${tipY + 26}`
-                  : `M ${sx} ${tipY} Q ${sx + 16} ${tipY - 10} ${sx + 6} ${tipY - 26}`;
-                const flagColor = colored ? COLORS[t.solfege].stroke : ink;
-                return [<path key={`flag${gi}`} d={d} fill="none" stroke={flagColor} strokeWidth={3} />];
-              })
-            );
+            // A single eighth, or eighths whose stems point different ways (a beam cannot do that).
+            group.forEach((n, k) => els.push(...drawFlaggedEighth(n, measureGlobalStart + i + k)));
           }
           i = j + 1;
           continue;
@@ -240,7 +247,7 @@ export default function Staff({ measures, mode, showSolfege, activeIndex }) {
 
         // Quarter and half notes
         const p = posOf(t.solfege, mode);
-        const stemUp = STEM_UP;
+        const stemUp = stemUpFor(t.solfege);
         const y = yOf(yb, p);
         const tip = stemUp ? y - g.stemLen : y + g.stemLen;
         const color = colored ? COLORS[t.solfege] : null;
