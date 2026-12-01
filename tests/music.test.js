@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import {
   SOLFEGE, SOLFEGE_INFO, RHYTHMS, MEASURE_OPTIONS, UNITS_PER_MEASURE,
   canStartAt, fillMeasure, validateSettings, isTwoLineAllowed,
-  generateMelody, generateFreshMelody, melodyBeats, melodyEvents, melodySignature, adjacentSolfege,
+  generateMelody, generateFreshMelody, melodyBeats, melodyEvents, melodySignature, adjacentSolfege, pairAllowed,
 } from '../src/music.js';
 
 // True when two different selected notes sit next to each other on the scale.
 function hasAdjacentPair(notes) {
-  return notes.some((p) => notes.some((q) => adjacentSolfege(p, q)));
+  return notes.some((p) => notes.some((q) => pairAllowed(p, q, 'free')));
 }
 
 // Seeded PRNG so failures are reproducible.
@@ -619,7 +619,7 @@ test('beamed eighth pairs: adjacent notes only (or the same note in same-pitch s
               assert.equal(a, b, `pair must match: ${msg}`);
             } else {
               assert.notEqual(a, b, `pair repeats a note: ${msg}`);
-              assert.ok(adjacentSolfege(a, b), `non-adjacent pair: ${msg}`);
+              assert.ok(adjacentSolfege(a, b) || (a === 'sol' && b === 'mi'), `non-adjacent pair: ${msg}`);
               if (table) assert.ok(table[a].includes(b), `pair move not allowed by style: ${msg}`);
             }
           }
@@ -636,13 +636,30 @@ test('beamed eighth pairs: the skipped combinations never appear, even in the fr
     const r = generateMelody({ notes: SOLFEGE, rhythms: ['eighth', 'quarter'], measures: 4, motion: 'free' }, mulberry32(seed));
     assert.equal(r.ok, true);
     for (const [a, b] of beamedPairsOf(r.measures)) {
-      assert.ok(!skips.some(([x, y]) => (x === a && y === b) || (x === b && y === a)), `skip ${a}-${b} beamed`);
+      assert.ok(!skips.some(([x, y]) => (x === a && y === b) || (x === b && y === a)) || (a === 'sol' && b === 'mi'), `skip ${a}-${b} beamed`);
     }
   }
+
+  // The only skip allowed in a beam is Sol then Mi, and it must actually occur.
+  const sawSolMi = [];
+  for (let seed = 1; seed <= 150; seed++) {
+    const r = generateMelody({ notes: ['sol', 'mi'], rhythms: ['eighth'], measures: 2, motion: 'free' }, mulberry32(seed));
+    assert.equal(r.ok, true);
+    for (const [a, b] of beamedPairsOf(r.measures)) sawSolMi.push(`${a}-${b}`);
+  }
+  assert.ok(sawSolMi.length > 0 && sawSolMi.every((x) => x === 'sol-mi'), `unexpected beams: ${[...new Set(sawSolMi)]}`);
 });
 
 test('a note set with no adjacent pair is refused when eighth notes are selected, with a clear message', () => {
   const r = generateMelody({ notes: ['do', 'mi', 'la'], rhythms: ['eighth', 'quarter'], measures: 2, motion: 'free' }, mulberry32(4));
   assert.equal(r.ok, false);
   assert.match(r.problems.join(' '), /adjacent/);
+});
+
+test('Sol-Mi beams are allowed in order, Mi-Sol never; in stepwise styles Sol to Mi is a legal move', () => {
+  assert.equal(pairAllowed('sol', 'mi', 'free'), true);
+  assert.equal(pairAllowed('mi', 'sol', 'free'), false);
+  assert.equal(pairAllowed('sol', 'mi', 'stepwise'), true);
+  assert.equal(pairAllowed('mi', 'sol', 'stepwise'), false);
+  assert.equal(pairAllowed('sol', 'mi', 'samePairs'), false);
 });
